@@ -1,4 +1,5 @@
 from news_vault_supabase_db import get_connection
+from image_policy import placeholder
 import urllib.request
 import json
 import re
@@ -10,6 +11,7 @@ import feedparser
 from groq import Groq, RateLimitError, BadRequestError
 from openai import OpenAI, RateLimitError as DeepInfraRateLimitError, APIStatusError as DeepInfraAPIStatusError, APIConnectionError as DeepInfraConnectionError, APITimeoutError as DeepInfraTimeoutError
 import time
+import calendar
 from email.utils import parsedate_to_datetime
 from datetime import timezone
 import os
@@ -209,6 +211,9 @@ def parse_article_json(text, model):
         "impact_evidence": evidence.strip(),
         "is_opinion": opinion,
     }
+    headline = result.get("display_title")
+    if isinstance(headline, str) and 1 <= len(headline.split()) <= 15 and len(headline) <= 180:
+        validated["display_title"] = headline.strip()
     return summary.strip(), country, topic, validated
 
 def estimate_deepinfra_reservation(messages):
@@ -282,8 +287,9 @@ Impact level MUST be LOW, MEDIUM, or HIGH, grounded in stated consequences;
 use LOW when evidence is insufficient. impact_evidence must briefly justify the level.
 Set is_opinion true only when the piece is clearly opinion/commentary.
 
+Also include display_title: a factual 8–15 word headline preserving uncertainty and attribution.
 Return ONLY a valid JSON object with this exact structure:
-{{"summary":"- Bullet 1\\n- Bullet 2","country_code":"USA","topic":"Business",
+{{"display_title":"Concise factual headline","summary":"- Bullet 1\\n- Bullet 2","country_code":"USA","topic":"Business",
 "intelligence":{{"primary_topic":"ECONOMICS","secondary_topics":["FINANCE"],
 "countries_mentioned":["USA"],"countries_affected":["USA"],
 "entities":["Federal Reserve"],"event_type":"MONETARY_POLICY",
@@ -571,25 +577,14 @@ def collect_articles(conn):
                     continue  # Existing pending, retry and completed rows must not be duplicated.
 
                 image_url = extract_image_url(entry)
-                if not image_url:
-                    image_ids = {
-                        "BBC News (Global Edition)": "https://images.unsplash.com/photo-1675973094287-f4af3e49bb3d?q=80&w=1470&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "Al Jazeera English": "https://images.unsplash.com/photo-1558623920-92843c867e51?q=80&w=1470&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "Reuters": "https://images.unsplash.com/photo-1767621560261-de03d2edecdd?q=80&w=1470&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "Financial Times (World)": "https://images.unsplash.com/photo-1621264448270-9ef00e88a935?q=80&w=657&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "The Economist (World This Week)": "https://images.unsplash.com/photo-1785314981488-8345bc70dc92?q=80&w=1373&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "Semafor": "https://images.unsplash.com/photo-1595194512722-9a5003713e41?q=80&w=1470&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "Deutsche Welle": "https://images.unsplash.com/photo-1618259278412-2819cbdea4dc?q=80&w=1421&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "Human Rights Watch": "https://images.unsplash.com/photo-1673296630925-a16a5592cc14?q=80&w=1032&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D",
-                        "The Global Initiative Against Transnational Organized Crime": "https://images.unsplash.com/photo-1590274853856-f22d5ee3d228?q=80&w=1470&auto=format&fit=crop&ixlib=rb-4.1.0&ixid=NHwxMjA3fDA%3D"
-                    }
-                    image_url = image_ids.get(source['name'], image_ids['BBC News (Global Edition)'])
+                if placeholder(image_url):
+                    image_url = None
 
                 cursor.execute("""
                     INSERT INTO articles
-                        (title, source, raw_content, timestamp, link_url, image_url, processing_status)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'pending')
-                """, (title, source['name'], raw_content, datetime.now().isoformat(), link_url, image_url))
+                        (title, source, raw_content, timestamp, link_url, image_url, published_at, processing_status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending')
+                """, (title, source['name'], raw_content, datetime.now().isoformat(), link_url, image_url, datetime.fromtimestamp(calendar.timegm(entry.published_parsed), timezone.utc) if entry.get("published_parsed") else None))
                 conn.commit()  # Save EACH item immediately; a later failure cannot erase it.
                 collected += 1
             conn.commit()  # Close the transaction even if all items were duplicates.
